@@ -20,7 +20,11 @@ With Apple's Command Line Tools or Xcode and the macOS 14.2 SDK or newer install
 
 ## Controls
 
-Click the chevron to see full device names. Click a name to choose a system default from its menu. Drag an icon, type label, meter, or empty part of the panel to float it. Right-click for Bottom Left, Bottom Right, Retry Audio Access, or Quit Twinwave. A corner choice collapses the panel and puts it behind ordinary windows. Twinwave remembers the last placement and display across launches.
+On first launch, click **Show Audio Panel** in the welcome window. The panel opens above ordinary windows with both device names visible. Open Twinwave again in Finder to bring the panel back to the front.
+
+Click the chevron to see full device names. Click a name to choose a system default from its menu. Drag an icon, type label, meter, or empty part of the panel to float it anywhere on the display, including beside the Dock. Right-click for Bottom Left, Bottom Right, Retry Audio Access, or Quit Twinwave. A corner choice collapses the panel and puts it behind ordinary windows. Twinwave remembers your placement and display. Launching again brings the panel forward.
+
+When another app fills the panel’s display, Twinwave leaves just an inward-pointing arrow at the nearest side of the screen. The arrow keeps the panel’s current height and vertical position. Click it to show the full panel. Right-click and choose **Hide at Edge** to tuck it away again. Leaving full screen restores the previous position and device-name visibility, even after a temporary reveal. A full-screen window on another display does not trigger this behavior.
 
 ## Audio access
 
@@ -33,12 +37,12 @@ Every quarter second, Twinwave checks other Core Audio processes for active inpu
 
 The shared **Twinwave App Store** Xcode scheme uses App Sandbox and builds a universal app. Copy `Configuration/Local.xcconfig.example` to `Configuration/Local.xcconfig` and enter your own enrolled developer team. Do not commit signing configuration, certificates, or provisioning profiles.
 
-Version 1.3.2 (16) was submitted to Apple on November 16, 2026 and is waiting for review; a source build is not an approved App Store release. See [release preparation](docs/APP_STORE.md).
+Version 1.3.2 (17) adds the first-launch window, foreground reopening and automatic full-screen behavior. App Store availability depends on approval. See [release preparation](docs/APP_STORE.md).
 
 ## Tests and privacy
 
-Run `bash scripts/test.sh` for audio-buffer boundary checks. Run Xcode’s Analyze action on the App Store scheme for static analysis. Live metering, permission, routing, and device compatibility still require hardware checks.
+Run `bash scripts/test.sh` for audio-buffer, screen geometry and presentation-state checks. Run Xcode’s Analyze action on the App Store scheme for static analysis. Live metering, permission, routing, and device compatibility still require hardware checks.
 
-Twinwave stores panel placement preferences locally. It does not save recordings, upload audio, collect analytics, or require an account. See [privacy](docs/PRIVACY.md) and [security review](docs/SECURITY_REVIEW.md).
+Twinwave stores panel placement and welcome preferences locally. It does not save recordings, upload audio, collect analytics, or require an account. See [privacy](docs/PRIVACY.md) and [security review](docs/SECURITY_REVIEW.md).
 
 [Support and bug reports](https://github.com/XiupengMa/Twinwave/issues) · [MIT license](LICENSE)

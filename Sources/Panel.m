@@ -1,4 +1,5 @@
 #import "Panel.h"
+#import "PanelPresentation.h"
 #import "Style.h"
 #import "MenuPanel.h"
 #import <QuartzCore/QuartzCore.h>
@@ -52,6 +53,7 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 @property TWBody *body;
 @property TWAudio *audio;
 @property BOOL expanded, right, manual;
+@property (readonly) BOOL tucked, tabRight;
 @property (copy) NSString *display;
 @property CGFloat edgeOffset, bottomOffset;
 @property NSTimer *animation;
@@ -66,6 +68,7 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 
 @interface TWBody : NSView
 @property (weak) TWPanelController *owner;
+@property (readonly) BOOL dragging;
 - (instancetype)initWithOwner:(TWPanelController *)owner;
 - (void)setDevice:(TWDevice *)device status:(NSString *)status input:(BOOL)input micInUse:(BOOL)inUse;
 - (CGFloat)compactWidth;
@@ -109,6 +112,7 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
     return self;
 }
 - (NSArray *)accessibilityChildren {
+    if (_owner.tucked) return @[_chevron];
     NSMutableArray *items = [NSMutableArray array];
     for (int i = 0; i < 2; i++) {
         if (!_names[i].hidden) [items addObject:_names[i]];
@@ -143,6 +147,7 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
     self.needsLayout = YES; self.needsDisplay = YES;
 }
 - (void)sample {
+    if (_owner.tucked) return;
     NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
     for (int i = 0; i < 2; i++) {
         BOOL data = NO;
@@ -167,6 +172,13 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 }
 - (void)layout {
     [super layout];
+    if (_owner.tucked) {
+        _names[0].hidden = _names[1].hidden = YES;
+        _chevron.frame = self.bounds;
+        _chevron.accessibilityLabel = @"Show Twinwave audio panel";
+        _chevron.toolTip = _chevron.accessibilityLabel;
+        return;
+    }
     CGFloat w = NSWidth(self.bounds);
     _chevron.frame = NSMakeRect(_owner.right ? 0 : w-rail,0,rail,height);
     _chevron.accessibilityLabel = _owner.expanded ? @"Collapse Twinwave" : @"Expand Twinwave";
@@ -185,6 +197,23 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 
 - (void)drawRect:(NSRect)dirty {
     BOOL dark = TWDarkAppearance(self);
+    if (_owner.tucked || NSWidth(self.bounds) < rail+inset*2+meterWidth+tile) {
+        NSRect b = self.bounds;
+        [NSColor.clearColor setFill];
+        NSRectFillUsingOperation(b, NSCompositingOperationCopy);
+        BOOL right = _owner.tucked ? _owner.tabRight : _owner.right;
+        NSRect cap = NSInsetRect(b,-6,0);
+        cap.origin.x += right ? 6 : -6;
+        TWFillRound(cap, 7, [NSColor.windowBackgroundColor colorWithAlphaComponent:0.85]);
+        CGFloat cx = right ? 7 : NSWidth(b)-7, cy = NSMidY(b), dx = right ? -2 : 2;
+        NSBezierPath *arrow = [NSBezierPath bezierPath];
+        [arrow moveToPoint:NSMakePoint(cx-dx,cy-4)];
+        [arrow lineToPoint:NSMakePoint(cx+dx,cy)];
+        [arrow lineToPoint:NSMakePoint(cx-dx,cy+4)];
+        arrow.lineWidth = 1.75; arrow.lineCapStyle = NSLineCapStyleRound; arrow.lineJoinStyle = NSLineJoinStyleRound;
+        [NSColor.labelColor setStroke]; [arrow stroke];
+        return;
+    }
     CGFloat px = 1 / MAX(1,self.window.backingScaleFactor);
     NSRect b = self.bounds;
     TWDrawSurface(self);
@@ -230,6 +259,7 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
     [NSColor.secondaryLabelColor setStroke]; [arrow stroke];
 }
 - (void)cancelGesture { _armed = NO; _dragging = NO; }
+- (BOOL)dragging { return _dragging; }
 - (void)mouseDown:(NSEvent *)event {
     [self cancelGesture];
     if (event.modifierFlags & NSEventModifierFlagControl) { [self rightMouseDown:event]; return; }
@@ -262,16 +292,16 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 
 @implementation TWPanelController {
     NSTimer *_meterTimer;
+    NSTimer *_screenTimer;
+    TWFullScreenState _fullScreen;
+    BOOL _raised;
+    NSUInteger _missingSamples;
     TWMenuPanel *_menuPanel;
 }
 - (instancetype)initWithAudio:(TWAudio *)audio {
     if ((self = [super init])) {
         _audio = audio;
-        NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"placement"];
-        _manual = [saved[@"manual"] boolValue];
-        _right = saved[@"right"] ? [saved[@"right"] boolValue] : YES;
-        _display = saved[@"display"];
-        _edgeOffset = [saved[@"edge"] doubleValue]; _bottomOffset = [saved[@"bottom"] doubleValue];
+        [self restorePlacement];
         _panel = [[TWPanel alloc] initWithContentRect:NSMakeRect(0,0,200,height)
             styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
             backing:NSBackingStoreBuffered defer:NO];
@@ -290,21 +320,32 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
             name:NSApplicationDidChangeScreenParametersNotification object:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(woke:)
             name:NSWorkspaceDidWakeNotification object:nil];
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(checkFullScreen:)
+            name:NSWorkspaceActiveSpaceDidChangeNotification object:nil];
     }
     return self;
 }
-- (void)woke:(NSNotification *)note { [_audio retry]; }
+- (void)woke:(NSNotification *)note { [_audio retry]; [self checkFullScreen:nil]; }
+- (BOOL)tucked { return _fullScreen.tucked; }
+- (BOOL)tabRight { return _fullScreen.right; }
 - (NSScreen *)screen {
     for (NSScreen *s in NSScreen.screens) if ([displayKey(s) isEqualToString:_display]) return s;
     return NSScreen.screens.firstObject;
 }
+- (void)restorePlacement {
+    NSDictionary *saved = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"placement"];
+    _manual = [saved[@"manual"] boolValue];
+    _right = saved[@"right"] ? [saved[@"right"] boolValue] : YES;
+    _display = saved[@"display"];
+    _edgeOffset = [saved[@"edge"] doubleValue]; _bottomOffset = [saved[@"bottom"] doubleValue];
+}
 - (void)save {
-    if (!_display) return;
+    if (!_display || _fullScreen.active) return;
     [NSUserDefaults.standardUserDefaults setObject:@{@"display":_display, @"right":@(_right), @"manual":@(_manual),
         @"edge":@(_edgeOffset), @"bottom":@(_bottomOffset)} forKey:@"placement"];
 }
 - (void)applyLevel {
-    _panel.level = _manual ? NSFloatingWindowLevel : NSNormalWindowLevel - 1;
+    _panel.level = (_manual || _raised || _fullScreen.active) ? NSFloatingWindowLevel : NSNormalWindowLevel - 1;
 }
 - (CGFloat)margin:(NSScreen *)s {
     CGFloat strip = NSMinY(s.visibleFrame) - NSMinY(s.frame);
@@ -313,14 +354,18 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
 }
 - (NSRect)target {
     NSScreen *s = self.screen;
+    if (self.tucked) return TWTabFrame(_fullScreen, s.frame, height);
     NSRect f = s.frame;
+    NSRect bounds = TWPlacementBounds(f, s.visibleFrame, _manual, _raised, _fullScreen.active);
     CGFloat compact = MIN(NSWidth(f),_body.compactWidth);
-    CGFloat side = _manual ? _edgeOffset : [self margin:s];
+    CGFloat side = _manual ? _edgeOffset : (_raised ? 12 : [self margin:s]);
     side = clamp(side,0,NSWidth(f)-compact);
     CGFloat width = MIN(_expanded ? _body.fullWidth : compact, NSWidth(f)-side);
-    CGFloat bottom = _manual ? _bottomOffset : side;
-    CGFloat y = NSMinY(f)+clamp(bottom,0,NSHeight(f)-height);
+    CGFloat bottom = _fullScreen.active ? _fullScreen.bottom : (_manual ? _bottomOffset : side);
+    CGFloat y = TWPanelY(f,bounds,bottom,height);
+    width = MIN(width, NSWidth(bounds));
     CGFloat x = _right ? NSMaxX(f)-side-width : NSMinX(f)+side;
+    x = clamp(x, NSMinX(bounds), NSMaxX(bounds)-width);
     return NSMakeRect(x,y,width,height);
 }
 - (void)place:(BOOL)animate {
@@ -333,31 +378,92 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
         return;
     }
     CFTimeInterval begin = CACurrentMediaTime();
+    // Move both edges together, including for panels dragged away from the side.
+    CFTimeInterval duration = 0.14;
     _animation = [NSTimer timerWithTimeInterval:1.0/120 repeats:YES block:^(NSTimer *timer) {
-        CGFloat t = MIN(1,(CACurrentMediaTime()-begin)/0.16);
-        CGFloat eased = t*t*(3-2*t);
-        CGFloat w = start.size.width + (target.size.width-start.size.width)*eased;
-        CGFloat x = self.right ? NSMaxX(target)-w : NSMinX(target);
-        [self.panel setFrame:NSMakeRect(x,NSMinY(target),w,height) display:YES];
+        CGFloat t = (CACurrentMediaTime()-begin)/duration;
+        [self.panel setFrame:TWSlideFrame(start,target,t) display:YES];
         if (t >= 1) { [timer invalidate]; self.animation = nil; }
     }];
     [NSRunLoop.mainRunLoop addTimer:_animation forMode:NSRunLoopCommonModes];
 }
 - (void)show {
+    if (_meterTimer) { [self reveal]; return; }
+    _raised = YES; _expanded = YES;
     [self displaysChanged:nil];
     [self applyLevel]; [_panel orderFrontRegardless];
-    _meterTimer = [NSTimer timerWithTimeInterval:0.09 repeats:YES block:^(NSTimer *timer) { [self.body sample]; }];
+    __weak TWPanelController *weakSelf = self;
+    _meterTimer = [NSTimer timerWithTimeInterval:0.09 repeats:YES block:^(NSTimer *timer) { [weakSelf.body sample]; }];
     [NSRunLoop.mainRunLoop addTimer:_meterTimer forMode:NSRunLoopCommonModes];
+    // Borderless video players can enter full screen without switching Spaces.
+    _screenTimer = [NSTimer timerWithTimeInterval:0.6 repeats:YES block:^(NSTimer *timer) {
+        [weakSelf checkFullScreen:nil];
+    }];
+    _screenTimer.tolerance = 0.08;
+    [NSRunLoop.mainRunLoop addTimer:_screenTimer forMode:NSRunLoopCommonModes];
+    [self checkFullScreen:nil];
+}
+- (void)dealloc {
+    [_animation invalidate]; [_meterTimer invalidate]; [_screenTimer invalidate];
+}
+- (void)refreshPresentation:(BOOL)animate {
+    [_menuPanel dismiss]; [_body cancelGesture];
+    [self applyLevel]; [self place:animate];
+    [_panel orderFrontRegardless];
+    NSAccessibilityPostNotification(_body, NSAccessibilityLayoutChangedNotification);
+}
+- (void)reveal {
+    BOOL wasTucked = self.tucked;
+    _fullScreen.tucked = NO;
+    _raised = YES; _expanded = YES;
+    [self refreshPresentation:wasTucked];
+}
+- (void)checkFullScreen:(NSNotification *)note {
+    NSScreen *screen = self.screen;
+    if (!screen || !_meterTimer || _body.dragging) return;
+    CGDirectDisplayID display = [screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    if (!windows) return;
+    CGRect bounds = CGDisplayBounds(display);
+    pid_t pid = NSProcessInfo.processInfo.processIdentifier;
+    BOOL active = TWHasFullScreenWindow(windows, bounds, pid);
+    // Some full-screen windows leave the camera housing strip unused.
+    CGFloat top = screen.safeAreaInsets.top;
+    if (!active && top > 0 && (NSApp.currentSystemPresentationOptions & NSApplicationPresentationFullScreen)) {
+        bounds.origin.y += top;
+        bounds.size.height -= top;
+        active = TWHasFullScreenWindow(windows, bounds, pid);
+    }
+    // A player may replace its video window while switching streams.
+    if (_fullScreen.active && !active && ++_missingSamples < 2) return;
+    _missingSamples = 0;
+    BOOL wasTucked = self.tucked;
+    if (!TWTransition(&_fullScreen, active, screen.frame, _panel.frame, &_expanded, &_raised)) return;
+    if (!active) [self restorePlacement];
+    [self refreshPresentation:active || wasTucked];
+}
+- (void)tuck:(id)sender {
+    if (!_fullScreen.active) return;
+    TWTuck(&_fullScreen, self.screen.frame, _panel.frame);
+    [self refreshPresentation:YES];
 }
 - (void)displaysChanged:(NSNotification *)note {
     [_menuPanel dismiss];
     NSScreen *s = self.screen;
     if (!s) return;
+    // Capture the actual panel height above the display edge before a Space
+    // change alters the Dock inset and the default launch position.
+    if (note && !_fullScreen.active && _meterTimer) {
+        [self checkFullScreen:nil];
+        if (_fullScreen.active) return;
+    }
     _display = displayKey(s); [self place:NO]; [self save];
 }
-- (void)resizeForDevices { [self place:NO]; }
+- (void)resizeForDevices { if (!self.tucked) [self place:NO]; }
 - (void)toggle:(id)sender {
     [_body cancelGesture];
+    if (self.tucked) { [self reveal]; return; }
     _expanded = !_expanded;
     _body.needsLayout = YES; [self place:YES];
 }
@@ -371,14 +477,17 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
     if (!s) return;
     _display = displayKey(s);
     NSRect frame = _panel.frame;
-    _right = NSMidX(frame) >= NSMidX(s.frame);
+    _right = TWNearRight(frame,s.frame);
     _edgeOffset = MAX(0,_right ? NSMaxX(s.frame)-NSMaxX(frame) : NSMinX(frame)-NSMinX(s.frame));
     _bottomOffset = NSMinY(frame)-NSMinY(s.frame);
+    if (_fullScreen.active) _fullScreen.bottom = _bottomOffset;
     [self place:NO]; [self save];
 }
 - (void)pin:(NSMenuItem *)item {
     _display = displayKey(_panel.screen ?: self.screen);
-    _right = item.tag == 1; _manual = NO; _expanded = NO;
+    _right = item.tag == 1; _manual = NO; _expanded = NO; _raised = NO;
+    if (_fullScreen.active) _fullScreen.bottom = [self margin:self.screen];
+    if (self.tucked) _fullScreen.right = _right;
     [self applyLevel]; [self place:NO]; [self save];
 }
 - (void)retry:(id)sender { [_audio retry]; }
@@ -395,7 +504,12 @@ static CGFloat clamp(CGFloat n, CGFloat low, CGFloat high) { return MIN(MAX(n, l
         NSMenuItem *item = [menu addItemWithTitle:title action:@selector(pin:) keyEquivalent:@""];
         item.target = self; item.tag = menu.numberOfItems-1;
         item.image = [NSImage imageWithSystemSymbolName:item.tag == 0 ? @"arrow.down.left" : @"arrow.down.right" accessibilityDescription:nil];
-        item.state = !_manual && _right == (item.tag == 1) ? NSControlStateValueOn : NSControlStateValueOff;
+        item.state = !_manual && !_raised && _right == (item.tag == 1) ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (_fullScreen.active && !self.tucked) {
+        NSMenuItem *item = [menu addItemWithTitle:@"Hide at Edge" action:@selector(tuck:) keyEquivalent:@""];
+        item.target = self;
+        item.image = [NSImage imageWithSystemSymbolName:@"arrow.left.and.right" accessibilityDescription:nil];
     }
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *retry = [menu addItemWithTitle:@"Retry Audio Access" action:@selector(retry:) keyEquivalent:@""];

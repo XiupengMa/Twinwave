@@ -1,12 +1,12 @@
 # Twinwave App Store release
 
-Status as of November 16, 2026: version 1.3.2 (16) is uploaded and submitted to Apple, with status Waiting for Review. Automatic release after approval is enabled; the app is not yet approved or available for sale.
+Version 1.3.2 (17) addresses the startup visibility and subtitle feedback on build 16. Release is configured to occur automatically after approval.
 
 - Title: Twinwave
-- Subtitle: Your Mac audio at a glance
+- Subtitle: Audio Levels at a Glance
 - Category: Utilities
 - Bundle ID: com.cheeseapps.twinwave (registered)
-- Version/build: 1.3.2 (16)
+- Version/build: 1.3.2 (17)
 - Minimum macOS: 14.2
 - Architectures: Apple silicon and Intel (runtime testing on Apple silicon only)
 - Sandbox: audio input; no network or file access entitlement
@@ -25,9 +25,17 @@ See your Mac’s input and output levels in a small, native audio panel. Expand 
 - See when another app is using the selected microphone.
 - Switch system audio devices without opening Sound settings.
 - Keep the panel in a bottom corner or drag it where you need it.
+- Move the panel out of the way automatically during full-screen playback.
 - Work entirely on your Mac. No accounts, uploads, ads, or subscriptions.
 
 Microphone and system-audio permission are required for metering. The microphone meter measures while another audio client is using the selected input. Twinwave shows levels; it does not save recordings or enhance audio.
+
+## Launch and full-screen checks
+
+1. On a clean install, confirm the centered welcome window appears before any audio request. Close it and relaunch to check the welcome window reappears. Click **Show Audio Panel** and verify both rows are visible above other windows.
+2. Pin the panel behind a normal window and open Twinwave in Finder. Check that one expanded panel appears above other windows.
+3. Drag the panel to the left half of the screen. Enter full screen in another app. Check for only a narrow arrow on the left edge at the original height. Click it and toggle the device names. Exit full screen and check that the original placement and name visibility return.
+4. Repeat on the right with names hidden. Check that normal maximized windows and full-screen windows on a different display do not interfere.
 
 ## Release verification
 
